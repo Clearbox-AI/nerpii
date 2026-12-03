@@ -119,6 +119,27 @@ HF_MODELS = {"en": "dslim/bert-base-NER", "it": "osiria/bert-italian-uncased-ner
 # Values the NLP model reads at once
 MODEL_BATCH_SIZE = 32
 
+# What carries a number on next to a detection: a digit, or a separator and a
+# digit. A pattern found there is a piece of a longer code, not the entity: an
+# IP address in a DICOM UID (1.2.840.10008.5.1.4.1.1.1), an NHS number in a US
+# phone number (1-877-267-2323).
+CONTINUES_NUMBER = re.compile(r"\d|[.\-/:]\d")
+# spaCy's entities are whole tokens: none is part of a longer code.
+NER_RECOGNIZERS = {"SpacyRecognizer"}
+
+
+def inside_a_number(text: str, result: Any) -> bool:
+    """
+    Whether a pattern detection in ``text`` (a Presidio RecognizerResult) is part of
+    a longer run of digits: the characters next to it carry the number on.
+    """
+    metadata = getattr(result, "recognition_metadata", None) or {}
+    if metadata.get("recognizer_name") in NER_RECOGNIZERS:
+        return False
+    before = text[max(0, result.start - 2) : result.start][::-1]  # nearest first
+    after = text[result.end : result.end + 2]
+    return bool(CONTINUES_NUMBER.match(before) or CONTINUES_NUMBER.match(after))
+
 
 class ModelUnavailable(RuntimeError):
     """A spaCy or Hugging Face model is not installed and offline=True forbids
@@ -512,12 +533,23 @@ class NamedEntityRecognizer:
             self.set_presidio_analyzer()
 
         # Only the text columns: the results for the others were never used
-        return list(
+        results = list(
             self.presidio_analyzer.analyze_dict(
                 self.dataset[self.object_columns].to_dict(orient="list"),
                 language="it" if self.lang == "it" else "en",
             )
         )
+        for col in results:
+            values = col.value
+            if not isinstance(values, list) or len(values) != len(
+                col.recognizer_results
+            ):
+                continue
+            col.recognizer_results = [
+                [r for r in value_results if not inside_a_number(str(value), r)]
+                for value, value_results in zip(values, col.recognizer_results)
+            ]
+        return results
 
     def assign_presidio_entities_list(self) -> None:
         """

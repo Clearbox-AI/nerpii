@@ -610,3 +610,46 @@ def test_address_words_match_their_case(text, found):
     recognizer = en_add_address_entity()
     results = recognizer.analyze(text, ["ADDRESS"])
     assert bool(results) is found
+
+
+@pytest.mark.parametrize(
+    "value, entity, kept",
+    [
+        # A DICOM UID: Presidio reads 5.1.4.1 in it as an IP address.
+        ("1.2.840.10008.5.1.4.1.1.1", "IP_ADDRESS", False),
+        ("10.0.0.1", "IP_ADDRESS", True),
+        ("server at 10.0.0.1, port 22", "IP_ADDRESS", True),
+        # An NHS number read in a US phone number, which stays a phone number.
+        ("1-877-267-2323", "UK_NHS", False),
+        ("1-877-267-2323", "PHONE_NUMBER", True),
+        ("Tel. 333 1234567", "PHONE_NUMBER", True),
+        ("999-76-6866", "US_SSN", True),
+    ],
+)
+def test_a_pattern_inside_a_longer_number_is_not_an_entity(value, entity, kept):
+    recognizer = NamedEntityRecognizer(pd.DataFrame({"v": [value]}))
+    recognizer.presidio_analyzer = build_presidio_analyzer("en")
+    (column,) = recognizer.get_presidio_analyzer_results()
+    found = {r.entity_type for r in column.recognizer_results[0]}
+    assert (entity in found) == kept, found
+
+
+def test_spacy_entities_are_not_cut_by_the_digits_next_to_them():
+    from nerpii.named_entity_recognizer import inside_a_number
+
+    person = RecognizerResult(
+        "PERSON",
+        0,
+        12,
+        0.85,
+        recognition_metadata={"recognizer_name": "SpacyRecognizer"},
+    )
+    assert not inside_a_number("José Eduardo181", person)
+    ip = RecognizerResult(
+        "IP_ADDRESS",
+        14,
+        21,
+        0.6,
+        recognition_metadata={"recognizer_name": "IpRecognizer"},
+    )
+    assert inside_a_number("1.2.840.10008.5.1.4.1.1.1", ip)
